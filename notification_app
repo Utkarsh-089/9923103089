@@ -1,0 +1,107 @@
+const fs = require('fs');
+
+const AUTH_URL = 'http://4.224.186.213/evaluation-service/auth';
+const NOTIFICATIONS_URL = 'http://4.224.186.213/evaluation-service/notifications';
+const CREDENTIALS_FILE = './response.json';
+
+const TYPE_WEIGHTS = {
+  Placement: 3,
+  Result: 2,
+  Event: 1
+};
+
+function loadCredentials() {
+  try {
+    return JSON.parse(fs.readFileSync(CREDENTIALS_FILE, 'utf8'));
+  } catch (err) {
+    console.error(`Unable to read ${CREDENTIALS_FILE}:`, err.message);
+    process.exit(1);
+  }
+}
+
+async function authenticate(credentials) {
+  const response = await fetch(AUTH_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(credentials)
+  });
+
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(`Auth failed (${response.status}): ${text}`);
+  }
+
+  return response.json();
+}
+
+function parseTimestamp(timestamp) {
+  const parsed = Date.parse(timestamp);
+  return Number.isNaN(parsed) ? null : new Date(parsed);
+}
+
+function scoreNotification(notification) {
+  const typeWeight = TYPE_WEIGHTS[notification.Type] || 0.5;
+  const timestamp = parseTimestamp(notification.Timestamp);
+  const ageSeconds = timestamp ? (Date.now() - timestamp.getTime()) / 1000 : Number.MAX_VALUE;
+  const recencyScore = timestamp ? Math.max(0, 3600 - ageSeconds) : 0;
+  return typeWeight * 1000 + recencyScore;
+}
+
+function prioritizeNotifications(items, topN) {
+  return items
+    .map((item) => ({
+      ...item,
+      score: scoreNotification(item)
+    }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, topN);
+}
+
+function displayNotifications(items) {
+  console.log('Top priority notifications:');
+  items.forEach((item, index) => {
+    console.log(`\n${index + 1}. [${item.Type}] ${item.Message}`);
+    console.log(`   ID: ${item.ID}`);
+    console.log(`   Timestamp: ${item.Timestamp}`);
+    console.log(`   Score: ${item.score.toFixed(1)}`);
+  });
+}
+
+async function main() {
+  const topN = Number(process.argv[2] || 10);
+  if (Number.isNaN(topN) || topN < 1) {
+    console.error('Please provide a valid top N number, e.g. `node notification_app 10`.');
+    process.exit(1);
+  }
+
+  const credentials = loadCredentials();
+  const authData = await authenticate(credentials);
+  const token = authData.access_token || authData.token;
+
+  if (!token) {
+    throw new Error('Authentication succeeded but no token was returned.');
+  }
+
+  const response = await fetch(NOTIFICATIONS_URL, {
+    method: 'GET',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`
+    }
+  });
+
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(`Notifications fetch failed (${response.status}): ${text}`);
+  }
+
+  const payload = await response.json();
+  const items = Array.isArray(payload.notifications) ? payload.notifications : [];
+  const top = prioritizeNotifications(items, topN);
+  displayNotifications(top);
+}
+
+main().catch((err) => {
+  console.error('Error:', err.message);
+  process.exit(1);
+});

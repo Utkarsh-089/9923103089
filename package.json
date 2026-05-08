@@ -1,0 +1,10 @@
+{
+  "name": "notification-priority-inbox",
+  "version": "1.0.0",
+  "description": "Stage 1 priority inbox for campus notifications.",
+  "main": "notification_app",
+  "scripts": {
+    "start": "node notification_app 10"
+  },
+  "type": "commonjs"
+}
